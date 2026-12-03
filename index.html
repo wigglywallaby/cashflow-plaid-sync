@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Cash Flow Tracker — Plaid Link</title>
+  <script src="https://cdn.plaid.com/link/v2/stable/link-initialize.js"></script>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #2563eb;
+      --accent-hover: #1d4ed8;
+      --border: #334155;
+    }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 40px 16px;
+      line-height: 1.5;
+    }
+    .container {
+      max-width: 580px;
+      margin: 0 auto;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+    }
+    h1 { font-size: 1.35rem; margin: 0 0 8px; }
+    p { color: var(--muted); margin: 0 0 16px; font-size: 0.95rem; }
+    label { display: block; font-size: 0.85rem; font-weight: 600; margin-bottom: 6px; }
+    input[type="text"] {
+      width: 100%;
+      box-sizing: border-box;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.5);
+      color: var(--text);
+      margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 10px; }
+    button {
+      flex: 1;
+      padding: 11px 14px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      background: var(--accent);
+      color: #fff;
+    }
+    button:hover { background: var(--accent-hover); }
+    button.secondary {
+      flex: 0 0 auto;
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    pre {
+      margin-top: 18px;
+      padding: 14px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.75);
+      border: 1px solid var(--border);
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 0.88rem;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>Cash Flow Tracker — Plaid Link</h1>
+    <p>
+      Generate a <code>link_token</code> from your Google Sheet menu
+      (<strong>Cash Flow → 2. Generate Link Token</strong>), paste it below, and connect an account.
+    </p>
+
+    <label for="linkToken">Plaid Link Token</label>
+    <input id="linkToken" type="text" placeholder="link-production-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+
+    <div class="row">
+      <button id="launchBtn" type="button">Launch Plaid Link</button>
+      <button id="copyBtn" type="button" class="secondary">Copy Output</button>
+    </div>
+
+    <pre id="output">Status: Ready. Paste a link_token above and click Launch Plaid Link.</pre>
+  </div>
+
+  <script>
+    const STORAGE_KEY = 'plaid_active_link_token';
+    const tokenInput = document.getElementById('linkToken');
+    const outputEl = document.getElementById('output');
+    const launchBtn = document.getElementById('launchBtn');
+    const copyBtn = document.getElementById('copyBtn');
+
+    function setStatus(text) {
+      outputEl.textContent = text;
+    }
+
+    function startPlaidLink(token) {
+      const hasOAuthState = window.location.href.includes('oauth_state_id=');
+      const handler = Plaid.create({
+        token,
+        ...(hasOAuthState ? { receivedRedirectUri: window.location.href } : {}),
+        onSuccess: (public_token, metadata) => {
+          sessionStorage.removeItem(STORAGE_KEY);
+          const instName = metadata?.institution?.name || 'Linked Institution';
+          const instId = metadata?.institution?.institution_id || 'N/A';
+          const accounts = (metadata?.accounts || [])
+            .map(a => `  - ${a.name} (${a.mask || 'no-mask'}): ${a.subtype || a.type}`)
+            .join('\n');
+
+          setStatus(
+            `Connected: ${instName} (${instId})\n` +
+            (accounts ? `Accounts:\n${accounts}\n\n` : '\n') +
+            `Copy this public_token into Apps Script (Cash Flow -> 3. Exchange Public Token):\n` +
+            `${public_token}`
+          );
+        },
+        onExit: (err) => {
+          if (err) {
+            setStatus(
+              `Plaid Link exited with error:\n` +
+              `Code: ${err.error_code || 'UNKNOWN'}\n` +
+              `Message: ${err.display_message || err.error_message || 'No details provided'}`
+            );
+          } else {
+            setStatus('Plaid Link closed without completing connection.');
+          }
+        }
+      });
+      handler.open();
+    }
+
+    // Restore saved link_token after an OAuth redirect (e.g., American Express)
+    const savedToken = sessionStorage.getItem(STORAGE_KEY);
+    if (savedToken) {
+      tokenInput.value = savedToken;
+    }
+
+    if (window.location.href.includes('oauth_state_id=')) {
+      if (savedToken) {
+        setStatus('Resuming OAuth session after bank redirect...');
+        startPlaidLink(savedToken);
+      } else {
+        setStatus(
+          'OAuth redirect detected, but no saved link_token was found in this browser session.\n' +
+          'Paste your link_token above and click Launch Plaid Link to complete.'
+        );
+      }
+    }
+
+    launchBtn.addEventListener('click', () => {
+      const token = tokenInput.value.trim();
+      if (!token) {
+        setStatus('Please paste a valid link_token first.');
+        return;
+      }
+      sessionStorage.setItem(STORAGE_KEY, token);
+      startPlaidLink(token);
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(outputEl.textContent);
+        copyBtn.textContent = 'Copied!';
+        setTimeout(() => { copyBtn.textContent = 'Copy Output'; }, 1500);
+      } catch (_) {
+        setStatus(outputEl.textContent + '\n\n(Select text manually to copy.)');
+      }
+    });
+  </script>
+</body>
+</html>
